@@ -19,9 +19,21 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
-OLLAMA_URL = os.environ.get("OLLAMA_HOST", "http://localhost:11434").rstrip("/")
-if not OLLAMA_URL.startswith("http"):
-    OLLAMA_URL = "http://" + OLLAMA_URL
+def ollama_url() -> str:
+    """OLLAMA_HOST（Ollama 本体と同じ環境変数）から接続先を作る。
+
+    "0.0.0.0" や "0.0.0.0:11434" のような「待ち受け用」の値でも、手元の Ollama につながるようにする。
+    """
+    from urllib.parse import urlsplit
+    raw = os.environ.get("OLLAMA_HOST", "").strip() or "localhost:11434"
+    parts = urlsplit(raw if "://" in raw else "http://" + raw)
+    host = parts.hostname or "localhost"
+    if host in ("0.0.0.0", "::"):
+        host = "localhost"
+    return f"{parts.scheme or 'http'}://{host}:{parts.port or 11434}"
+
+
+OLLAMA_URL = ollama_url()
 
 MODELS = {
     "qwen3-embedding:0.6b": "Qwen3-Embedding-0.6B",
@@ -201,7 +213,7 @@ def map_2d(name, vecs, words, groups, palette) -> None:
                      hover_data={"x": False, "y": False})
     fig.update_traces(textposition="top center", marker_size=11, textfont_size=13)
     style(fig, 600, hide_axes=True)
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width="stretch")
     st.caption(f"{vecs.shape[1]} 次元 → 2 次元。表せている情報は約 {ratio:.0%}。")
 
 
@@ -217,7 +229,7 @@ def map_3d(name, vecs, words, groups, palette) -> None:
     axis = dict(showticklabels=False, title="", backgroundcolor=BG)
     fig.update_layout(scene=dict(xaxis=axis, yaxis=axis, zaxis=axis))
     style(fig, 640)
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width="stretch")
     st.caption(f"{vecs.shape[1]} 次元 → 3 次元。表せている情報は約 {ratio:.0%}。")
 
 
@@ -234,7 +246,7 @@ def map_heatmap(name, vecs, words, groups) -> None:
     fig.update_xaxes(tickangle=-60)
     style(fig, 640)
     fig.update_layout(coloraxis_colorbar=dict(title="類似度"))
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width="stretch")
     inside = [sim[i, j] for i in range(len(words)) for j in range(i + 1, len(words)) if groups[i] == groups[j]]
     outside = [sim[i, j] for i in range(len(words)) for j in range(i + 1, len(words)) if groups[i] != groups[j]]
     if inside and outside:
@@ -270,7 +282,7 @@ def map_network(name, vecs, words, groups, palette, k: int) -> None:
                         line=dict(width=1.5, color=palette[g]))))
     fig.update_layout(title=name)
     style(fig, 600, hide_axes=True)
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width="stretch")
     cross = [f"{words[i]}–{words[j]}" for i, j in sorted(edges) if groups[i] != groups[j]]
     st.caption(f"線 {len(edges)} 本のうち、別グループ同士は {len(cross)} 本"
                + (f"（{'、'.join(cross[:6])}{' …' if len(cross) > 6 else ''}）" if cross else "") + "。")
@@ -288,7 +300,7 @@ def map_barcode(name, vecs, words, picked, dims) -> None:
                      showticklabels=False)
     fig.update_layout(coloraxis_showscale=False)
     style(fig, 90 + 55 * len(picked))
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width="stretch")
     sim = sub @ sub.T
     pairs = [f"{picked[i]}×{picked[j]} {sim[i, j]:.2f}"
              for i in range(len(picked)) for j in range(i + 1, len(picked))]
@@ -312,7 +324,7 @@ def map_ruler(name, model, vecs, words, groups, palette, axes) -> None:
                      showticklabels=False, title=f"← {axes[0][0]}　　　{axes[0][1]} →")
     fig.update_yaxes(range=[-lim_y, lim_y], zeroline=True, zerolinecolor="#8899aa",
                      showticklabels=False, title=f"← {axes[1][0]}　　　{axes[1][1]} →")
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width="stretch")
 
 
 def tab_map() -> None:
@@ -454,7 +466,7 @@ def cosine_explainer() -> None:
                               margin=dict(l=10, r=10, t=10, b=10),
                               xaxis=dict(range=[-0.5, 1.3], visible=False),
                               yaxis=dict(range=[-0.1, 1.3], visible=False, scaleanchor="x"))
-            st.plotly_chart(fig, use_container_width=True)
+            st.plotly_chart(fig, width="stretch")
             st.caption("図はイメージです（本当は数百〜千次元）。")
         with c2:
             st.markdown(
@@ -477,7 +489,7 @@ def sim_bars(df: pd.DataFrame, models: list[str]) -> None:
         fig.update_yaxes(ticktext=[short(s, 18) for s in sub["文"]], tickvals=sub["文"])
         style(fig, 80 + 55 * len(sub))
         fig.update_layout(xaxis_range=[0, 1.12], yaxis_title=None, xaxis_title=None)
-        col.plotly_chart(fig, use_container_width=True)
+        col.plotly_chart(fig, width="stretch")
 
 
 def sim_strip(df: pd.DataFrame, cands: list[str]) -> None:
@@ -498,7 +510,7 @@ def sim_strip(df: pd.DataFrame, cands: list[str]) -> None:
     fig.update_layout(xaxis=dict(range=[0, 1.02], title="類似度", dtick=0.1),
                       yaxis=dict(autorange="reversed", title=None),
                       legend=dict(orientation="h", y=1.08))
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width="stretch")
     stats = df.groupby("モデル", sort=False)["類似度"].agg(["min", "max"])
     st.caption("モデルごとの範囲: " + " ／ ".join(
         f"{m} {r['min']:.2f}〜{r['max']:.2f}（幅 {r['max'] - r['min']:.2f}）" for m, r in stats.iterrows())
@@ -527,7 +539,7 @@ def sim_bump(df: pd.DataFrame, cands: list[str], models: list[str]) -> None:
     fig.update_yaxes(autorange="reversed", tickvals=list(range(1, len(cands) + 1)),
                      ticktext=[f"{i} 位" for i in range(1, len(cands) + 1)], title=None)
     fig.update_xaxes(side="top", title=None)
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width="stretch")
     pivot = df.pivot(index="文", columns="モデル", values="順位")
     split = [c for c in cands if pivot.loc[c].nunique() > 1]
     st.caption(f"モデルによって順位が変わった文: {len(split)} / {len(cands)}"
@@ -568,7 +580,7 @@ def sim_target(base: str, cands: list[str], models: list[str], vecs_by_model: di
                                        tickfont=dict(size=10, color="#7a8794"), angle=180 / len(cands),
                                        gridcolor="#d5dde5"),
                        angularaxis=dict(visible=False)))
-        col.plotly_chart(fig, use_container_width=True)
+        col.plotly_chart(fig, width="stretch")
         col.caption(f"★ = 基準の文。円の目盛りは類似度。中心に近いほど似ている"
                     f"（いちばん近い: {short(cands[int(sims.argmax())], 16)}）。")
 
@@ -593,7 +605,7 @@ def sim_heatmap(base: str, cands: list[str], models: list[str], vecs_by_model: d
         fig.update_yaxes(tickfont=dict(size=15))
         style(fig, 460)
         fig.update_layout(coloraxis_showscale=False, margin=dict(l=10, r=10, t=70, b=10))
-        col.plotly_chart(fig, use_container_width=True)
+        col.plotly_chart(fig, width="stretch")
     st.caption("★の行（いちばん上）が、基準の文との類似度。それ以外は比べたい文どうしの類似度です。")
 
 
@@ -649,7 +661,7 @@ def tab_similarity() -> None:
     with st.expander("数値の表（順位と類似度）"):
         table = df.pivot(index="文", columns="モデル", values="類似度").loc[cands, names]
         st.dataframe(table.rank(ascending=False, method="min").astype(int).astype(str) + " 位（"
-                     + table.round(3).astype(str) + "）", use_container_width=True)
+                     + table.round(3).astype(str) + "）", width="stretch")
         st.download_button("CSV で保存", table.round(4).to_csv().encode("utf-8-sig"),
                            file_name="similarity.csv", mime="text/csv")
 
@@ -806,7 +818,7 @@ def search_all_scores(docs, palette, scores, top_k, hits) -> None:
     lo = float(scores.min())
     fig.update_layout(xaxis_range=[max(0, lo - 0.1), float(scores.max()) + 0.08],
                       yaxis_title=None, legend=dict(orientation="h", y=1.04))
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width="stretch")
     st.caption(f"点数の幅: {scores.min():.2f}〜{scores.max():.2f}。"
                f"キーワード検索で一致した文書: {len(hits)} 件。")
 
@@ -842,7 +854,7 @@ def search_map(docs, palette, model, query, scores, top_k, use_format) -> None:
                              hovertemplate=query + "<extra>質問</extra>"))
     style(fig, 640, hide_axes=True)
     fig.update_layout(legend=dict(orientation="h", y=1.05))
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width="stretch")
     st.caption(f"同じカテゴリの文書は近くに集まります。地図は目安です（情報の約 {ratio:.0%}）。"
                "順位は元の次元の類似度で決まります。")
 
@@ -901,7 +913,7 @@ def tab_search() -> None:
     with st.expander(f"検索対象の文書を見る（{len(docs)} 件）"):
         st.dataframe(pd.DataFrame(docs).rename(columns={"category": "カテゴリ", "title": "タイトル",
                                                         "body": "本文"}),
-                     use_container_width=True, hide_index=True)
+                     width="stretch", hide_index=True)
 
     preset = st.radio("質問の例", SEARCH_PRESETS, horizontal=True, key="search_preset")
     query = st.text_input("検索したい文章", preset, key=f"query_{preset}").strip()
