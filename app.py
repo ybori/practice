@@ -45,7 +45,9 @@ MODEL_COLORS = {"Qwen3-Embedding-0.6B": "#0f7c80", "EmbeddingGemma": "#d0702c", 
 GROUP_COLORS = ["#0f8a6c", "#2f7bc4", "#8a5fb0", "#c98a2b", "#c4513b",
                 "#3a9fb0", "#b0558f", "#6d8b2f", "#5b6b7a", "#a3772f"]
 SYMBOLS = {"日本語": "circle", "英語": "diamond-open"}
-BG = "#f3f6f9"
+# 半透明のグレーにして、ライト／ダークどちらのテーマでも文字が読めるようにする
+BG = "rgba(128, 144, 160, 0.10)"
+GRID = "rgba(128, 144, 160, 0.35)"
 
 
 # ======================================================================
@@ -578,7 +580,7 @@ def sim_target(base: str, cands: list[str], models: list[str], vecs_by_model: di
                        radialaxis=dict(range=[0, rmax], tickvals=rings,
                                        ticktext=[f"{1 - r:.1f}" for r in rings],
                                        tickfont=dict(size=10, color="#7a8794"), angle=180 / len(cands),
-                                       gridcolor="#d5dde5"),
+                                       gridcolor=GRID),
                        angularaxis=dict(visible=False)))
         col.plotly_chart(fig, width="stretch")
         col.caption(f"★ = 基準の文。円の目盛りは類似度。中心に近いほど似ている"
@@ -771,7 +773,7 @@ def doc_card(rank: int | None, doc: dict, palette: dict, score: float | None = N
                     unsafe_allow_html=True)
         body = short(doc["body"], 40) if compact else doc["body"]
         body = highlight(body, terms) if terms else body
-        st.markdown(f"<span style='font-size:0.9em;color:#4a5560'>{body}</span>"
+        st.markdown(f"<span style='font-size:0.9em;opacity:0.8'>{body}</span>"
                     if not terms else body, unsafe_allow_html=True)
         if score is not None:
             st.progress(float(np.clip(score, 0, 1)), text=f"類似度 {score:.3f}")
@@ -783,7 +785,7 @@ def search_compare(query, docs, palette, hits, terms, scores, top_k, model_name)
     left, right = st.columns(2)
     with left:
         st.markdown("### キーワード完全一致" if len(terms) <= 1 else "### キーワード一致（すべての単語を含む）")
-        st.markdown(f"<div style='font-size:3em;font-weight:700;color:#475a6b'>{len(hits)} 件</div>",
+        st.markdown(f"<div style='font-size:3em;font-weight:700;opacity:0.7'>{len(hits)} 件</div>",
                     unsafe_allow_html=True)
         if not hits:
             st.markdown("一致する文書がありません")
