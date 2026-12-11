@@ -1,4 +1,4 @@
-"""Embedding ワークショップ用アプリ（1. 言葉の地図 / 2. 意味の近さ）
+"""Embedding ワークショップ用アプリ（1. 言葉の地図 / 2. 意味の近さ / 3. AI 検索）
 
 起動:
     ollama serve                      # 別のターミナルで（Ollama アプリが起動していれば不要）
@@ -664,6 +664,293 @@ def tab_similarity() -> None:
 
 
 # ======================================================================
+# 3. AI 検索
+# ======================================================================
+
+MANUALS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "manuals.json")
+
+SEARCH_PRESETS = [
+    "パソコンが動かなくなった",
+    "会社を休みたい",
+    "電車代を払い戻してほしい",
+    "地震が来たらどうする？",
+    "仕事で使う本を自腹で買った",
+    "家から仕事をしたい",
+    "怪しいメールが届いた",
+    "社員証",
+]
+
+SEARCH_VIEWS = ["検索結果を比べる", "全文書のスコア", "文書の地図", "モデル比較"]
+
+SEARCH_HELP = {
+    "検索結果を比べる": "左が従来のキーワード検索（文字が一致した文書だけ）、右が AI による意味検索（意味が近い順）です。",
+    "全文書のスコア": "意味検索は、すべての文書に「質問との近さ」の点数を付けて、高い順に並べているだけです。その点数を全部見せます。",
+    "文書の地図": "文書と質問（★）を 2D 地図に置きます。★から線が引かれた文書が検索結果です。",
+    "モデル比較": "同じ質問で、モデルごとに検索結果がどう変わるかを並べます。",
+}
+
+# 検索用の書式（各モデルの推奨）。質問と文書で書き方を変えると精度が上がる。
+QUERY_FORMAT = {
+    "qwen3-embedding:0.6b": "Instruct: Given a question from an employee, retrieve internal manual "
+                            "passages that answer the question\nQuery: {q}",
+    "embeddinggemma": "task: search result | query: {q}",
+    "bge-m3": "{q}",
+}
+DOC_FORMAT = {
+    "qwen3-embedding:0.6b": "{title}\n{body}",
+    "embeddinggemma": "title: {title} | text: {body}",
+    "bge-m3": "{title}\n{body}",
+}
+
+@st.cache_data(show_spinner=False)
+def load_manuals() -> list[dict]:
+    with open(MANUALS_PATH, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def parse_docs(text: str) -> list[dict]:
+    """「タイトル: 本文」の行を文書にする。"""
+    docs = []
+    for line in text.splitlines():
+        line = line.strip().replace("：", ":", 1)
+        if not line:
+            continue
+        title, _, body = line.partition(":") if ":" in line else (line[:20], "", line)
+        docs.append({"category": "自分の文書", "title": title.strip(), "body": body.strip() or title.strip()})
+    return docs
+
+
+def category_palette(docs: list[dict]) -> dict:
+    cats = list(dict.fromkeys(d["category"] for d in docs))
+    return {c: GROUP_COLORS[i % len(GROUP_COLORS)] for i, c in enumerate(cats)}
+
+
+def keyword_search(query: str, docs: list[dict], split_words: bool) -> tuple[list[int], list[str]]:
+    terms = query.split() if split_words else [query.strip()]
+    terms = [t for t in terms if t]
+    hits = [i for i, d in enumerate(docs)
+            if terms and all(t in d["title"] + d["body"] for t in terms)]
+    return hits, terms
+
+
+def semantic_scores(model: str, query: str, docs: list[dict], use_format: bool) -> np.ndarray | None:
+    q = QUERY_FORMAT[model].format(q=query) if use_format else query
+    texts = [(DOC_FORMAT[model] if use_format else "{title}\n{body}").format(**d) for d in docs]
+    dvecs = safe_embed(model, texts)
+    qvec = safe_embed(model, [q])
+    if dvecs is None or qvec is None:
+        return None
+    return dvecs @ qvec[0]
+
+
+def highlight(text: str, terms: list[str]) -> str:
+    for t in sorted(set(terms), key=len, reverse=True):
+        text = text.replace(t, f":orange-background[**{t}**]")
+    return text
+
+
+def doc_card(rank: int | None, doc: dict, palette: dict, score: float | None = None,
+             terms: list[str] | None = None, keyword_hit: bool | None = None,
+             compact: bool = False) -> None:
+    with st.container(border=True):
+        head = f"**{rank}位**　" if rank else ""
+        st.markdown(f"{head}**{doc['title']}**　<span style='background:{palette[doc['category']]};"
+                    f"color:white;border-radius:8px;padding:1px 8px;font-size:0.8em'>{doc['category']}</span>",
+                    unsafe_allow_html=True)
+        body = short(doc["body"], 40) if compact else doc["body"]
+        body = highlight(body, terms) if terms else body
+        st.markdown(f"<span style='font-size:0.9em;color:#4a5560'>{body}</span>"
+                    if not terms else body, unsafe_allow_html=True)
+        if score is not None:
+            st.progress(float(np.clip(score, 0, 1)), text=f"類似度 {score:.3f}")
+        if keyword_hit is False:
+            st.caption("🔎 キーワードは一致していない文書です")
+
+
+def search_compare(query, docs, palette, hits, terms, scores, top_k, model_name) -> None:
+    left, right = st.columns(2)
+    with left:
+        st.markdown("### キーワード完全一致" if len(terms) <= 1 else "### キーワード一致（すべての単語を含む）")
+        st.markdown(f"<div style='font-size:3em;font-weight:700;color:#475a6b'>{len(hits)} 件</div>",
+                    unsafe_allow_html=True)
+        if not hits:
+            st.markdown("一致する文書がありません")
+        for i in hits[:top_k]:
+            doc_card(None, docs[i], palette, terms=terms)
+        if len(hits) > top_k:
+            st.caption(f"ほか {len(hits) - top_k} 件")
+    with right:
+        st.markdown(f"### AI による意味検索")
+        st.markdown(f"<div style='font-size:3em;font-weight:700;color:#0f7c80'>上位 {top_k} 件</div>",
+                    unsafe_allow_html=True)
+        st.caption(f"モデル: {model_name}")
+        for r, i in enumerate(np.argsort(-scores)[:top_k], start=1):
+            doc_card(r, docs[i], palette, score=float(scores[i]), keyword_hit=i in hits)
+
+
+def search_all_scores(docs, palette, scores, top_k, hits) -> None:
+    order = np.argsort(scores)
+    df = pd.DataFrame({
+        "文書": [docs[i]["title"] for i in order],
+        "類似度": scores[order],
+        "カテゴリ": [docs[i]["category"] for i in order],
+    })
+    fig = px.bar(df, x="類似度", y="文書", orientation="h", color="カテゴリ",
+                 color_discrete_map=palette, text="類似度")
+    fig.update_traces(texttemplate="%{text:.2f}", textposition="outside")
+    fig.update_yaxes(categoryorder="array", categoryarray=list(df["文書"]))
+    cutoff = float(np.sort(scores)[-top_k])
+    fig.add_vline(x=cutoff - 0.002, line_dash="dash", line_color="#d24b3a",
+                  annotation_text=f"ここから上が上位 {top_k} 件", annotation_position="top")
+    style(fig, 120 + 26 * len(docs))
+    lo = float(scores.min())
+    fig.update_layout(xaxis_range=[max(0, lo - 0.1), float(scores.max()) + 0.08],
+                      yaxis_title=None, legend=dict(orientation="h", y=1.04))
+    st.plotly_chart(fig, use_container_width=True)
+    st.caption(f"点数の幅: {scores.min():.2f}〜{scores.max():.2f}。"
+               f"キーワード検索で一致した文書: {len(hits)} 件。")
+
+
+def search_map(docs, palette, model, query, scores, top_k, use_format) -> None:
+    texts = [(DOC_FORMAT[model] if use_format else "{title}\n{body}").format(**d) for d in docs]
+    q = QUERY_FORMAT[model].format(q=query) if use_format else query
+    vecs = safe_embed(model, texts + [q])
+    if vecs is None:
+        return
+    xy, ratio = pca(vecs, 2)
+    top = np.argsort(-scores)[:top_k]
+    fig = go.Figure()
+    for r, i in enumerate(top, start=1):
+        fig.add_trace(go.Scatter(x=[xy[-1, 0], xy[i, 0]], y=[xy[-1, 1], xy[i, 1]], mode="lines",
+                                 line=dict(color="#0f7c80", width=5 - min(r, 4)), hoverinfo="skip",
+                                 showlegend=False))
+    for cat in dict.fromkeys(d["category"] for d in docs):
+        idx = [i for i, d in enumerate(docs) if d["category"] == cat]
+        fig.add_trace(go.Scatter(
+            x=xy[idx, 0], y=xy[idx, 1], mode="markers+text", name=cat,
+            text=[(f"<b>{r}位 {docs[i]['title']}</b>" if i in top else docs[i]["title"])
+                  for i in idx for r in [int(np.where(top == i)[0][0]) + 1 if i in top else 0]],
+            textposition="top center", textfont=dict(size=11),
+            marker=dict(size=[16 if i in top else 9 for i in idx], color=palette[cat],
+                        line=dict(width=[2 if i in top else 0 for i in idx], color="#0f4c5c")),
+            customdata=[f"{docs[i]['title']}<br>類似度 {scores[i]:.3f}" for i in idx],
+            hovertemplate="%{customdata}<extra></extra>"))
+    fig.add_trace(go.Scatter(x=[xy[-1, 0]], y=[xy[-1, 1]], mode="markers+text", name="質問",
+                             text=[f"<b>{short(query, 18)}</b>"], textposition="bottom center",
+                             marker=dict(size=26, symbol="star", color="#e0a31b",
+                                         line=dict(width=1, color="#8a5a00")),
+                             hovertemplate=query + "<extra>質問</extra>"))
+    style(fig, 640, hide_axes=True)
+    fig.update_layout(legend=dict(orientation="h", y=1.05))
+    st.plotly_chart(fig, use_container_width=True)
+    st.caption(f"同じカテゴリの文書は近くに集まります。地図は目安です（情報の約 {ratio:.0%}）。"
+               "順位は元の次元の類似度で決まります。")
+
+
+def search_models(docs, palette, query, models, top_k, use_format, hits) -> None:
+    results = {}
+    for col, model in model_columns(models):
+        with col:
+            st.markdown(f"#### {MODELS[model]}")
+            with st.spinner("計算中…"):
+                scores = semantic_scores(model, query, docs, use_format)
+            if scores is None:
+                continue
+            results[MODELS[model]] = scores
+            for r, i in enumerate(np.argsort(-scores)[:top_k], start=1):
+                doc_card(r, docs[i], palette, score=float(scores[i]), keyword_hit=i in hits,
+                         compact=True)
+    if len(results) >= 2:
+        tops = [set(np.argsort(-s)[:top_k]) for s in results.values()]
+        common = set.intersection(*tops)
+        st.caption(f"全モデルの上位 {top_k} 件に共通して入った文書: {len(common)} 件"
+                   + (f"（{'、'.join(docs[i]['title'] for i in common)}）" if common else ""))
+
+
+def tab_search() -> None:
+    st.subheader("3. AI 検索エンジンを作ってみよう")
+    st.caption("従来のキーワード検索と、Embedding を使った AI による意味検索の違いを体験します。"
+               "業務への応用: 社内資料検索、過去の問い合わせ検索、類似案件検索、RAG")
+
+    with st.expander("しくみ（図解）"):
+        st.markdown(
+            "1. **準備**: 社内マニュアルの各文書を、あらかじめベクトルに変換しておく\n"
+            "2. **検索**: 入力された質問もベクトルに変換する\n"
+            "3. **比較**: 質問のベクトルと、すべての文書のベクトルの類似度を計算する\n"
+            "4. **結果**: 類似度が高い順に並べて、上位を表示する\n\n"
+            "キーワード検索は「同じ文字があるか」しか見ないので、言い方が違うと見つかりません。"
+            "意味検索は「意味が近いか」を見るので、「パソコン」と「PC」「端末」のような言い換えにも強くなります。"
+        )
+
+    source = st.radio("検索対象の文書", ["サンプルの社内マニュアル（24件）", "自分で入力する"],
+                      horizontal=True, key="search_source")
+    if source.startswith("サンプル"):
+        docs = load_manuals()
+    else:
+        text = st.text_area("文書（1行に「タイトル: 本文」）",
+                            "経費精算: 経費は月末までに精算システムで申請してください。\n"
+                            "PC 故障: PC が起動しない場合は情報システム部へ連絡してください。\n"
+                            "有給休暇: 有給は3営業日前までに申請してください。",
+                            height=150, key="search_docs")
+        docs = parse_docs(text)
+    if len(docs) < 2:
+        st.warning("文書を2件以上入力してください。")
+        return
+    palette = category_palette(docs)
+
+    with st.expander(f"検索対象の文書を見る（{len(docs)} 件）"):
+        st.dataframe(pd.DataFrame(docs).rename(columns={"category": "カテゴリ", "title": "タイトル",
+                                                        "body": "本文"}),
+                     use_container_width=True, hide_index=True)
+
+    preset = st.radio("質問の例", SEARCH_PRESETS, horizontal=True, key="search_preset")
+    query = st.text_input("検索したい文章", preset, key=f"query_{preset}").strip()
+
+    c1, c2, c3 = st.columns([2, 2, 3])
+    model = c1.selectbox("意味検索に使うモデル", list(MODELS), format_func=MODELS.get, key="search_model")
+    top_k = c2.slider("表示する件数", 1, min(10, len(docs)), min(3, len(docs)), key="search_topk")
+    with c3:
+        split_words = st.toggle("キーワード検索で、スペースで区切った単語ごとに探す", key="search_split")
+        use_format = st.toggle("検索用の書式を使う（推奨）", value=True, key="search_format",
+                               help="各モデルが推奨する書き方で、質問と文書を区別して渡します。"
+                                    "例: Qwen3 は質問の前に「何を探すか」の指示文を付ける。BGE-M3 は書式なし。")
+    view = st.radio("見せ方", SEARCH_VIEWS, horizontal=True, key="search_view")
+    st.info(SEARCH_HELP[view])
+
+    if not query:
+        st.warning("検索したい文章を入力してください。")
+        return
+    hits, terms = keyword_search(query, docs, split_words)
+
+    if view == "モデル比較":
+        models = st.multiselect("比べるモデル", list(MODELS), default=list(MODELS),
+                                format_func=MODELS.get, key="search_models")
+        if models:
+            search_models(docs, palette, query, models, top_k, use_format, hits)
+        return
+
+    with st.spinner(f"{MODELS[model]} で検索中…"):
+        scores = semantic_scores(model, query, docs, use_format)
+    if scores is None:
+        return
+    if view == "検索結果を比べる":
+        search_compare(query, docs, palette, hits, terms, scores, top_k, MODELS[model])
+    elif view == "全文書のスコア":
+        search_all_scores(docs, palette, scores, top_k, hits)
+    else:
+        search_map(docs, palette, model, query, scores, top_k, use_format)
+
+    with st.expander("見どころ"):
+        st.markdown(
+            "- 「パソコンが動かなくなった」のように、文書と言い方が違うとキーワード検索では0件。意味検索なら見つかる\n"
+            "- 「社員証」のような短い単語は、キーワード検索でも見つかる。ただし関係ない文書（複合機）も一緒に出る\n"
+            "- 意味検索は必ず何かを返す。関係ない質問でも上位は出るので、点数の低さに注意（全文書のスコアで確認）\n"
+            "- 「検索用の書式」をオフにすると、順位や点数がどう変わるか\n"
+            "- 実際の業務では、キーワード検索と意味検索を組み合わせる（ハイブリッド検索）ことも多い"
+        )
+
+
+# ======================================================================
 # 画面
 # ======================================================================
 
@@ -672,8 +959,10 @@ sidebar()
 st.title("Embedding モデルを触ってみよう！")
 st.caption("AI はどのように情報の意味を捉えているのか？　モデルは手元の Ollama で動かしています。")
 
-t1, t2 = st.tabs(["1. 言葉の地図", "2. 意味の近さ"])
+t1, t2, t3 = st.tabs(["1. 言葉の地図", "2. 意味の近さ", "3. AI 検索"])
 with t1:
     tab_map()
 with t2:
     tab_similarity()
+with t3:
+    tab_search()
