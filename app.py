@@ -54,15 +54,48 @@ GRID = "rgba(128, 144, 160, 0.35)"
 # Ollama
 # ======================================================================
 
-@st.cache_data(show_spinner=False)
-def embed(model: str, texts: tuple[str, ...]) -> np.ndarray:
-    """Ollama でベクトル化し、長さ1に正規化して返す（内積 = コサイン類似度になる）。"""
-    body = json.dumps({"model": model, "input": list(texts)}).encode()
+# メモリの少ない PC（8GB など）でも固まらないよう、Ollama に載せるモデルは常に1つだけにする。
+# 別のモデルに切り替える前に前のモデルを降ろし、使い終わったモデルも KEEP_ALIVE 後に降ろす。
+KEEP_ALIVE = os.environ.get("EMBED_KEEP_ALIVE", "1m")
+BATCH = 16  # 1回に送る文の数（多すぎるとメモリを一気に使う）
+# 1つの文の最大トークン数。Qwen3 は既定のままだと約 2.4GB 使うが、512 にすると約 1GB で済む。
+# ワークショップの文はどれも短いので十分（これより長い文は末尾が切り捨てられる）。
+NUM_CTX = int(os.environ.get("EMBED_NUM_CTX", "512"))
+
+
+@st.cache_resource
+def _ollama_slot() -> dict:
+    """全セッションで共有する「今載っているモデル」と、同時に1つしか動かさないための鍵。"""
+    import threading
+    return {"lock": threading.Lock(), "loaded": None}
+
+
+def _post_embed(model: str, texts: list[str], keep_alive) -> list:
+    body = json.dumps({"model": model, "input": texts, "keep_alive": keep_alive,
+                       "options": {"num_ctx": NUM_CTX}}).encode()
     req = urllib.request.Request(
         f"{OLLAMA_URL}/api/embed", data=body, headers={"Content-Type": "application/json"}
     )
     with urllib.request.urlopen(req, timeout=300) as res:
-        vecs = np.array(json.load(res)["embeddings"], dtype=float)
+        return json.load(res)["embeddings"]
+
+
+@st.cache_data(show_spinner=False)
+def embed(model: str, texts: tuple[str, ...]) -> np.ndarray:
+    """Ollama でベクトル化し、長さ1に正規化して返す（内積 = コサイン類似度になる）。"""
+    slot = _ollama_slot()
+    with slot["lock"]:
+        prev = slot["loaded"]
+        if prev and prev != model:
+            try:
+                _post_embed(prev, [], 0)  # 前のモデルをメモリから降ろす
+            except Exception:
+                pass
+        slot["loaded"] = model
+        out = []
+        for i in range(0, len(texts), BATCH):
+            out += _post_embed(model, list(texts[i:i + BATCH]), KEEP_ALIVE)
+    vecs = np.array(out, dtype=float)
     return vecs / np.linalg.norm(vecs, axis=1, keepdims=True)
 
 
