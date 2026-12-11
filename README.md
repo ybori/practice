@@ -44,34 +44,45 @@ Ollama で動かす Embedding モデルを使って、AI が言葉の意味を�
 
 「検索用の書式」をオンにすると、各モデルの推奨どおりに質問と文書の書き方を変えて渡します（例: Qwen3 は質問の前に「何を探すか」の指示文を付ける）。
 
-## 準備
+## 必要なもの
 
-1. [Ollama](https://ollama.com/) をインストール
-2. モデルを取得
+- [Ollama](https://ollama.com/)（インストールしておく）
+- [Python](https://www.python.org/) 3.10 以上
+- メモリ 8GB 以上が目安（GPU は不要）
+- 初回のみ、モデルとライブラリのダウンロード（合計 約 3GB）のためのネット接続
 
-   ```
-   ollama pull qwen3-embedding:0.6b
-   ollama pull embeddinggemma
-   ollama pull bge-m3
-   ```
+## すぐに起動する（おすすめ）
 
-3. Python のライブラリを入れる（Python 3.10 以上）
+リポジトリを取得して、スクリプトを1つ実行するだけです。初回は、足りないモデルの取得・Python の環境づくり・ライブラリのインストールを自動で行います。2回目以降はすぐ起動します。
 
-   ```
-   pip install -r requirements.txt
-   ```
-
-## 起動
+**Mac / Linux**
 
 ```
-ollama serve          # Ollama アプリが起動していれば不要
+git clone https://github.com/ybori/practice.git
+cd practice
+./start.sh
+```
+
+**Windows**
+
+リポジトリを取得し、フォルダ内の `start.bat` をダブルクリックします。
+
+ブラウザで http://localhost:8501 が開きます。左のサイドバーで、Ollama への接続と各モデルの準備ができているかを確認できます。
+
+## 手動で起動する
+
+```
+ollama pull qwen3-embedding:0.6b
+ollama pull embeddinggemma
+ollama pull bge-m3
+python -m venv .venv
+source .venv/bin/activate        # Windows は .venv\Scripts\activate
+pip install -r requirements.txt
 streamlit run app.py
 ```
 
-ブラウザで http://localhost:8501 が開きます。GPU がなくても動きます（メモリ 8GB 以上が目安）。
-左のサイドバーで、Ollama への接続と各モデルの準備ができているかを確認できます。
-
-Ollama が別の PC で動いている場合は、`OLLAMA_HOST=http://<そのPCのアドレス>:11434 streamlit run app.py` で指定できます。
+Ollama アプリが起動していない場合は、別のターミナルで `ollama serve` を実行してください。
+Ollama が別の PC で動いている場合は、`OLLAMA_HOST=http://<そのPCのアドレス>:11434` を指定して起動します。
 
 ## おまけ
 
